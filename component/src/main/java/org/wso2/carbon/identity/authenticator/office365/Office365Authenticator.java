@@ -78,6 +78,9 @@ public class Office365Authenticator extends OpenIDConnectAuthenticator implement
     private static final String DYNAMIC_PARAMETER_LOOKUP_REGEX = "\\$\\{(\\w+)\\}";
     private static Pattern pattern = Pattern.compile(DYNAMIC_PARAMETER_LOOKUP_REGEX);
 
+    // Sub-delims and the other non-alphanumeric characters RFC 3986 allows in a URI query.
+    private static final String URI_QUERY_ALLOWED_SPECIAL_CHARS = "-._~!$&'()*+,;=:@/?";
+
     /**
      * Get Outlook authorization endpoint.
      */
@@ -273,6 +276,9 @@ public class Office365Authenticator extends OpenIDConnectAuthenticator implement
                 + "," + Office365AuthenticatorConstants.AUTHENTICATOR_FRIENDLY_NAME;
         String queryParams = resolveDynamicParameter(context, request.getParameterMap());
         //resolves dynamic query parameters from "Additional Query Parameters"
+        if (isAdditionalQueryParamEncodingEnabled()) {
+            queryParams = encodeIllegalUriCharacters(queryParams);
+        }
 
         if (StringUtils.isNotEmpty(queryParams)) {
             queryParams = queryParams + QUERY_PARAM_SEPARATOR + identifierParam;
@@ -583,5 +589,95 @@ public class Office365Authenticator extends OpenIDConnectAuthenticator implement
             throw new RuntimeException("Error occurred while building the organization-specific commonauth URL.",
                     urlBuilderException);
         }
+    }
+
+    /**
+     * Returns whether percent-encoding of the additional query parameters is enabled in the authenticator parameters.
+     *
+     * @return true if the encoding is enabled, false otherwise.
+     */
+    private boolean isAdditionalQueryParamEncodingEnabled() {
+
+        if (getAuthenticatorConfig() == null || getAuthenticatorConfig().getParameterMap() == null) {
+            return false;
+        }
+
+        String value = getAuthenticatorConfig()
+                .getParameterMap()
+                .get(Office365AuthenticatorConstants.ENCODE_ADDITIONAL_QUERY_PARAMS);
+
+        return Boolean.parseBoolean(value);
+    }
+
+    /**
+     * Percent-encodes the characters that are illegal in a URI query. Characters that RFC 3986 already allows in a
+     * query, including the "&" and "=" separators, and existing percent-encoded sequences are left unchanged, so a
+     * configuration that produces a valid URI today is not altered.
+     *
+     * @param queryParamString The resolved query parameter string.
+     * @return The query parameter string with the URI-illegal characters percent-encoded.
+     */
+    private String encodeIllegalUriCharacters(String queryParamString) {
+
+        if (StringUtils.isBlank(queryParamString)) {
+            return queryParamString;
+        }
+        StringBuilder encoded = new StringBuilder(queryParamString.length());
+        int index = 0;
+        while (index < queryParamString.length()) {
+            char character = queryParamString.charAt(index);
+            if (character == '%') {
+                // An existing escape is kept as is so that pre-encoded values are not encoded twice.
+                if (isPercentEncoded(queryParamString, index)) {
+                    encoded.append(queryParamString, index, index + 3);
+                    index += 3;
+                } else {
+                    encoded.append("%25");
+                    index++;
+                }
+            } else if (isAllowedInUriQuery(character)) {
+                encoded.append(character);
+                index++;
+            } else {
+                int codePoint = queryParamString.codePointAt(index);
+                int charCount = Character.charCount(codePoint);
+                byte[] bytes = queryParamString.substring(index, index + charCount)
+                        .getBytes(StandardCharsets.UTF_8);
+                for (byte encodedByte : bytes) {
+                    encoded.append(String.format("%%%02X", encodedByte & 0xFF));
+                }
+                index += charCount;
+            }
+        }
+        if (log.isDebugEnabled()) {
+            log.debug("Encoded QueryString: " + encoded.toString());
+        }
+        return encoded.toString();
+    }
+
+    /**
+     * Checks whether the given index holds a percent-encoded sequence.
+     *
+     * @param value The string to check.
+     * @param index The index of the "%" character.
+     * @return true if the "%" is followed by two hexadecimal digits, false otherwise.
+     */
+    private boolean isPercentEncoded(String value, int index) {
+
+        return index + 2 < value.length() && isHexDigit(value.charAt(index + 1))
+                && isHexDigit(value.charAt(index + 2));
+    }
+
+    private boolean isHexDigit(char character) {
+
+        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')
+                || (character >= 'A' && character <= 'F');
+    }
+
+    private boolean isAllowedInUriQuery(char character) {
+
+        return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z')
+                || (character >= '0' && character <= '9')
+                || URI_QUERY_ALLOWED_SPECIAL_CHARS.indexOf(character) >= 0;
     }
 }
